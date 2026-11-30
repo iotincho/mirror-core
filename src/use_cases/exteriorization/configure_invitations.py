@@ -139,6 +139,10 @@ class ConfigureInvitations:
                 raise InvitationError("no_eligible_questions")
             return invitation
 
+    async def pending_invitation(self, user_id):
+        async with self.repository.transaction() as transaction:
+            return await transaction.pending_invitation(user_id, await transaction.now())
+
     async def get_invitation(self, user_id, invitation_id):
         async with self.repository.transaction() as transaction:
             invitation = await transaction.invitation(user_id, invitation_id)

@@ -42,7 +42,11 @@ def next_occurrence(now: datetime, local_time: str, timezone: str, weekdays=EVER
     raise ValueError("unresolvable_weekly_schedule")
 
 
-def expires_at(due: datetime, timezone: str) -> datetime:
+def generation_cutoff(due: datetime, timezone: str) -> datetime:
     day = due.astimezone(ZoneInfo(timezone)).date()
     midnight = scheduled_at(day + timedelta(days=1), "00:00", timezone)
     return min(due + timedelta(hours=2), midnight)
+
+
+def scheduled_expiry(due: datetime) -> datetime:
+    return due.astimezone(UTC) + timedelta(hours=24)

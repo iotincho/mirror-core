@@ -323,6 +323,8 @@ Mover módulos no modifica IDs de migración ni revisiones Alembic aplicadas.
 La API administrativa conserva pool/configuración/lifespan independientes. Sus
 métricas usan hechos tipados y cobertura desconocida `null`. La bandeja funciona
 sin permiso push y comparte transacción con las invitaciones que la originan.
+Exteriorización expone la consulta de invitaciones pendientes para Hoy. La consulta
+usa el vencimiento de la invitación y su resolución por respuesta u omisión.
 Exteriorización conserva paquetes/políticas curados inmutables y resuelve variantes
 de respuesta por propietario. Sus casos de uso aplican feedback; PostgreSQL
 serializa por preferencias de cuenta y confirma recibo, evento y límite juntos.

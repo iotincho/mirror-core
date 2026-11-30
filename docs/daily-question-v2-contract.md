@@ -143,6 +143,9 @@ consumir historial real.
 
 Tipos: `shown`, `another_requested`, `passed`. El batch contiene entre uno y
 32 eventos con IDs distintos. El cliente conserva los IDs para reintentar.
+`passed` registra «Pasar por hoy» para toda la invitación, la retira de pendientes
+y permite omitir `invitation_question_id`. En ese caso el servidor usa la variante
+inicial para el registro del evento.
 Prefetch, alternativas ocultas y aceptación del proveedor push no son `shown`.
 El primer `shown` por propietario/invitación/pregunta cuenta una
 vez, aunque lleguen UUID distintos desde otro dispositivo. No contar renders o

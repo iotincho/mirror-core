@@ -24,6 +24,7 @@ from src.adapters.storage.postgres.notification_models import Announcement, Noti
 from src.adapters.storage.postgres.notifications import add_notification
 from src.adapters.storage.postgres.workspace_models import UserWorkspace
 from src.bootstrap.auth import get_authenticated_user
+from src.bootstrap.invitations import get_invitations
 from src.bootstrap.notifications import build_notification_center as NotificationRepository
 from src.bootstrap.notifications import get_notifications
 from src.bootstrap.public_api import app
@@ -199,6 +200,7 @@ async def test_daily_without_push_and_opening_marks_inbox_read(inbox):
     invitation = await service.get_invitation(owner, item.action.invitation_id)
     assert invitation.question == item.body == item.summary
     assert item.expires_at == invitation.expires_at
+    assert invitation.expires_at - invitation.scheduled_at == timedelta(hours=24)
     await service.open_invitation(owner, invitation.id)
     assert (await repository.summary(owner))["unread_count"] == 0
     assert (await repository.list(owner)).items[0].read_at is not None
@@ -220,10 +222,90 @@ async def test_daily_without_push_and_opening_marks_inbox_read(inbox):
     assert (await service.get_invitation(owner, invitation.id)).question == invitation.question
 
 
+async def test_pending_invitation_outlives_read_and_dismissed_notice_until_pass(inbox):
+    repository, (owner, stranger) = inbox
+    invitations = InvitationRepository(repository.store.sessions)
+    service = ConfigureInvitations(invitations)
+    await service.configure(owner, True, "20:30", "UTC")
+    now = datetime.now(UTC)
+    async with repository.store.sessions.begin() as session:
+        preference = await session.get(InvitationPreference, owner)
+        preference.next_due_at = now.replace(microsecond=0)
+    assert await ScheduleInvitations(invitations).execute(now) == 1
+    item = (await repository.list(owner)).items[0]
+    invitation = await service.open_invitation(owner, item.action.invitation_id)
+    await repository.mutate(owner, item.id, dismiss=True)
+    assert (await repository.list(owner)).items == []
+    assert (await service.pending_invitation(owner)).id == invitation.id
+
+    app.dependency_overrides[get_invitations] = lambda: service
+    app.dependency_overrides[get_authenticated_user] = lambda: SimpleNamespace(id=owner)
+    path = "/exteriorization/invitations/pending"
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        httpx.AsyncClient(transport=transport, base_url="https://inbox.test") as first,
+        httpx.AsyncClient(transport=transport, base_url="https://inbox.test") as second,
+    ):
+        for client in (first, second):
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            assert response.json()["id"] == str(invitation.id)
+            assert datetime.fromisoformat(response.json()["expires_at"]) == invitation.expires_at
+
+        app.dependency_overrides[get_authenticated_user] = lambda: SimpleNamespace(id=stranger)
+        assert (await second.get(path, params={"user_id": str(owner)})).json() is None
+        app.dependency_overrides[get_authenticated_user] = lambda: SimpleNamespace(id=owner)
+        activity_path = f"/exteriorization/invitations/{invitation.id}/interactions"
+        headers = {"Idempotency-Key": str(uuid4())}
+        event_id = str(uuid4())
+        assert (
+            await first.post(
+                activity_path,
+                headers=headers,
+                json={"events": [{"event_id": event_id, "kind": "shown"}]},
+            )
+        ).status_code == 422
+        event = {"event_id": event_id, "kind": "passed"}
+        for _ in range(2):
+            response = await first.post(activity_path, headers=headers, json={"events": [event]})
+            assert response.status_code == 200
+            assert response.json() == {"recorded_event_ids": [event_id]}
+        assert (await second.get(path)).json() is None
+    assert (await service.get_invitation(owner, invitation.id)).id == invitation.id
+
+
+async def test_pending_invitation_crosses_midnight_and_expires_at_24_hours(inbox, monkeypatch):
+    repository, (owner, _) = inbox
+    invitations = InvitationRepository(repository.store.sessions)
+    service = ConfigureInvitations(invitations)
+    timezone = "America/Argentina/Buenos_Aires"
+    await service.configure(owner, True, "23:30", timezone)
+    due = datetime.fromisoformat("2026-10-13T23:30:00-03:00").astimezone(UTC)
+    now = due + timedelta(minutes=1)
+
+    async def clock(_session):
+        return now
+
+    monkeypatch.setattr(invitations, "now", clock)
+    async with repository.store.sessions.begin() as session:
+        (await session.get(InvitationPreference, owner)).next_due_at = due
+
+    assert await ScheduleInvitations(invitations).execute() == 1
+    invitation = await service.pending_invitation(owner)
+    assert invitation.expires_at == due + timedelta(hours=24)
+    now = due + timedelta(minutes=31)
+    assert (await service.pending_invitation(owner)).id == invitation.id
+    now = invitation.expires_at
+    assert await service.pending_invitation(owner) is None
+    assert (await service.get_invitation(owner, invitation.id)).id == invitation.id
+
+
 @pytest.mark.parametrize("operation", ["upload_document", "upload_audio", "linked_document"])
 async def test_invitation_stops_showing_after_an_accepted_response(inbox, operation):
     repository, (owner, stranger) = inbox
     invitations = InvitationRepository(repository.store.sessions)
+    service = ConfigureInvitations(invitations)
     now = datetime.now(UTC)
     invitation = Invitation(
         id=uuid4(),
@@ -267,6 +349,7 @@ async def test_invitation_stops_showing_after_an_accepted_response(inbox, operat
         invitation.id
     ]
     assert (await repository.summary(owner))["unread_count"] == 1
+    assert (await service.pending_invitation(owner)).id == invitation.id
 
     async with repository.store.sessions.begin() as session:
         if operation == "linked_document":
@@ -282,9 +365,8 @@ async def test_invitation_stops_showing_after_an_accepted_response(inbox, operat
 
     assert (await repository.list(owner)).items == []
     assert (await repository.summary(owner))["unread_count"] == 0
-    assert (await ConfigureInvitations(invitations).get_invitation(owner, invitation.id)).id == (
-        invitation.id
-    )
+    assert await service.pending_invitation(owner) is None
+    assert (await service.get_invitation(owner, invitation.id)).id == invitation.id
 
 
 async def test_onboarding_completion_is_distinct_from_reading(inbox):

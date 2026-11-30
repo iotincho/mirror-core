@@ -124,8 +124,14 @@ class InvitationFeedbackChoice(FrozenQuestionModel):
 
 class InvitationInteraction(FrozenQuestionModel):
     event_id: UUID
-    invitation_question_id: UUID
+    invitation_question_id: UUID | None = None
     kind: Literal["shown", "another_requested", "passed"]
+
+    @model_validator(mode="after")
+    def require_question_for_observation(self):
+        if self.kind != "passed" and self.invitation_question_id is None:
+            raise ValueError("invitation_question_required")
+        return self
 
 
 class InvitationInteractions(FrozenQuestionModel):

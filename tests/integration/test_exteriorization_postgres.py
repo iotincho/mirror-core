@@ -227,6 +227,7 @@ async def test_test_request_is_idempotent_rate_limited_and_does_not_consume_rota
     assert page.items[0].action.invitation_id == invitation.id
     assert page.items[0].body == invitation.question
     assert page.items[0].expires_at == invitation.expires_at
+    assert invitation.expires_at - invitation.created_at == timedelta(hours=2)
     await inbox.mutate(owner, page.items[0].id, dismiss=True)
     await service.test(owner, "session-0", subscriptions[0].id, key)
     assert (await inbox.list(owner)).items == []
@@ -444,6 +445,7 @@ async def test_answer_link_recovers_after_original_write_and_preserves_content(
             SimpleNamespace(
                 context=SimpleNamespace(user_id=store[1][1]),
                 document_store=runtime.document_store,
+                graph_store=runtime.graph_store,
             ),
         ).execute(document, uuid4(), invitation_id=invitation.id)
     await submissions.processing.mark_deleted(owner, note.id)

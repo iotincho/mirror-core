@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -12,11 +12,34 @@ from src.adapters.storage.postgres.invitation_models import (
     Invitation,
     InvitationDelivery,
     InvitationPreference,
+    InvitationResponse,
     PushSubscription,
 )
+from src.adapters.storage.postgres.invitation_question_models import InvitationInteractionRecord
+from src.adapters.storage.postgres.models import ProcessingReceipt
 from src.adapters.storage.postgres.state import database_errors
 from src.core.exteriorization.models import InvitationError as InvitationError
 from src.core.exteriorization.models import session_fingerprint as session_fingerprint
+
+
+def unresolved_invitation():
+    response = select(InvitationResponse.document_id).where(
+        InvitationResponse.user_id == Invitation.user_id,
+        InvitationResponse.invitation_id == Invitation.id,
+    )
+    accepted_upload = select(ProcessingReceipt.id).where(
+        ProcessingReceipt.user_id == Invitation.user_id,
+        ProcessingReceipt.operation.in_(["upload_document", "upload_audio"]),
+        ProcessingReceipt.is_original.is_(True),
+        ProcessingReceipt.accepted_at.is_not(None),
+        ProcessingReceipt.manifest["invitation_id"].astext == cast(Invitation.id, String),
+    )
+    passed = select(InvitationInteractionRecord.id).where(
+        InvitationInteractionRecord.user_id == Invitation.user_id,
+        InvitationInteractionRecord.invitation_id == Invitation.id,
+        InvitationInteractionRecord.kind == "passed",
+    )
+    return ~response.exists(), ~accepted_upload.exists(), ~passed.exists()
 
 
 class InvitationRepository:
@@ -45,6 +68,21 @@ class InvitationRepository:
         if invitation is None:
             raise InvitationError("invitation_not_found")
         return invitation
+
+    async def pending_invitation(
+        self, session: AsyncSession, user_id: UUID, now: datetime
+    ) -> Invitation | None:
+        return await session.scalar(
+            select(Invitation)
+            .where(
+                Invitation.user_id == user_id,
+                Invitation.created_at <= now,
+                Invitation.expires_at > now,
+                *unresolved_invitation(),
+            )
+            .order_by(Invitation.created_at.desc(), Invitation.id.desc())
+            .limit(1)
+        )
 
     async def subscription(
         self,

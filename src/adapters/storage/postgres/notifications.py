@@ -4,15 +4,15 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import String, Uuid, case, cast, func, or_, select, tuple_, update
+from sqlalchemy import Uuid, case, cast, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from src.adapters.storage.postgres.accounts import User
 from src.adapters.storage.postgres.invitation_models import (
     Invitation,
     InvitationPreference,
-    InvitationResponse,
 )
+from src.adapters.storage.postgres.invitations import unresolved_invitation
 from src.adapters.storage.postgres.models import ProcessingReceipt
 from src.adapters.storage.postgres.notification_models import (
     Announcement,
@@ -27,24 +27,12 @@ from src.core.notifications.states import AnnouncementState
 
 
 def available_until():
-    response = select(InvitationResponse.document_id).where(
-        InvitationResponse.user_id == Invitation.user_id,
-        InvitationResponse.invitation_id == Invitation.id,
-    )
-    accepted_upload = select(ProcessingReceipt.id).where(
-        ProcessingReceipt.user_id == Invitation.user_id,
-        ProcessingReceipt.operation.in_(["upload_document", "upload_audio"]),
-        ProcessingReceipt.is_original.is_(True),
-        ProcessingReceipt.accepted_at.is_not(None),
-        ProcessingReceipt.manifest["invitation_id"].astext == cast(Invitation.id, String),
-    )
     invitation_expiry = (
         select(Invitation.expires_at)
         .where(
             Invitation.user_id == Notification.user_id,
             Invitation.id == cast(Notification.action["invitation_id"].as_string(), Uuid),
-            ~response.exists(),
-            ~accepted_upload.exists(),
+            *unresolved_invitation(),
         )
         .correlate(Notification)
         .scalar_subquery()

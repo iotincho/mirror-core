@@ -66,13 +66,15 @@ con la misma pregunta e ID del push, pero no consumen la rotación ni habilitan 
 Reintentar una solicitud aceptada no duplica el aviso ni recupera uno descartado. Si una
 prueba anterior a esta integración no tenía aviso, su replay lo incorpora conservando
 fecha y lectura. El listado y el contador consultan el vencimiento de la invitación
-vinculada también para los avisos históricos. La pregunta programada vence hasta dos
-horas después del horario previsto, con límite en la medianoche local. La prueba
-vence a los cinco minutos.
+vinculada también para los avisos históricos. Las nuevas preguntas programadas
+vencen 24 horas después del horario previsto y las pruebas, dos horas después de su
+creación. Cada aviso usa el vencimiento persistido en la invitación vinculada.
 
-La bandeja retira los avisos de preguntas con una respuesta vinculada o un recibo
+La bandeja retira los avisos con «Pasar por hoy», una respuesta vinculada o un recibo
 aceptado para el documento o audio original, sin esperar la transcripción.
-Abrir por push registra lectura. El historial permite abrir una pregunta vencida y
+Abrir por push registra lectura. Descartar el aviso sólo lo retira de la bandeja.
+La PWA consulta las invitaciones pendientes por separado para «Hoy».
+El historial permite abrir una pregunta vencida y
 vincular una respuesta, incluso si el aviso ya salió de la bandeja.
 
 ## Publicar una novedad

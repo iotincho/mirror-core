@@ -63,7 +63,10 @@ workspace activo; un workspace suspendido no genera ni envía invitaciones.
 - Hora repetida: primera ocurrencia. No se vuelve a enviar durante la segunda.
 - Activación o cambio de días, hora o zona: siguiente ocurrencia futura seleccionada;
   no hay envío retroactivo.
-- Ventana: hasta dos horas después del horario, limitada por medianoche local.
+- La invitación emitida vence 24 horas después del horario programado, incluso
+  si cruza la medianoche local. El vencimiento se fija al emitirla.
+- La generación atrasada usa una ventana de hasta dos horas después del horario,
+  limitada por medianoche local.
 - Tras una caída prolongada se omiten días anteriores y se considera la ocurrencia
   de hoy solamente si está seleccionada, su horario pasó y sigue dentro de la ventana.
 - Cambiar días, horario o zona no reabre una fecha local ya reservada.
@@ -77,7 +80,7 @@ workspace activo; un workspace suspendido no genera ni envía invitaciones.
   quitó el día local de una invitación programada, sus envíos aún pendientes se cancelan.
 - Desactivar cancela envíos pendientes/reintentables, incluidas pruebas ya pendientes.
   Puede pedirse una nueva prueba manual estando desactivada la programación.
-- La prueba tiene cinco minutos de vigencia, se dirige al dispositivo actual,
+- La prueba tiene dos horas de vigencia desde su creación, se dirige al dispositivo actual,
   exige `Idempotency-Key` y limita nuevas solicitudes a una por minuto/usuario.
   Repetir una solicitud aceptada no genera otro envío ni consume la rotación diaria.
 
@@ -210,12 +213,13 @@ el origen público detrás de Nginx/HTTPS. No se habilita CORS con credenciales.
 | `POST /exteriorization/push/subscriptions` | Objeto PushSubscription `{ "endpoint": "…", "keys": { "p256dh": "…", "auth": "…" }, "expirationTime": null }`; devuelve solo `{ "id": "UUID", "active": true, "binding_id": "UUID" }`. |
 | `DELETE /exteriorization/push/subscriptions/{id}` | 204 idempotente, solo propietario y sesión actuales. |
 | `POST /exteriorization/invitations/test` | `{ "subscription_id": "UUID" }` + `Idempotency-Key: UUID`; 202 con invitación persistida. |
+| `GET /exteriorization/invitations/pending` | Invitación vigente más reciente de la cuenta actual, `{ "id": "UUID", "expires_at": "fecha-con-zona" }` o `null`. |
 | `GET /exteriorization/invitations/{id}` | Pregunta exacta y metadatos históricos. |
 | `POST /exteriorization/invitations/{id}/opened` | Registra primera apertura una sola vez; devuelve invitación. |
 | `POST /exteriorization/invitations/{id}/feedback` | Opinión sobre una variante, con `Idempotency-Key`; no necesita que la nota ya haya subido. |
 | `POST /exteriorization/invitations/{id}/topic-pause` | `{ "invitation_question_id": "UUID" }` y `Idempotency-Key`; pausa el tema identificable con la política de la invitación y devuelve el ID de la pausa y su vencimiento. |
 | `POST /exteriorization/invitations/{id}/topic-pause/{pause_id}/undo` | `Idempotency-Key`; restaura el estado anterior de esa pausa si no fue reemplazada por otra decisión. |
-| `POST /exteriorization/invitations/{id}/interactions` | Batch idempotente de hasta 32 observaciones/navegaciones. |
+| `POST /exteriorization/invitations/{id}/interactions` | Lote idempotente de hasta 32 interacciones, incluyendo `passed` para omitir la invitación. |
 | `POST /v2/documents` | `invitation_id` e `invitation_question_id` opcionales, con su `Idempotency-Key` habitual. |
 | `POST /v2/documents/files` | Multipart de texto con las mismas referencias opcionales de invitación y journal que el alta de documentos. |
 
@@ -226,6 +230,11 @@ La invitación pública incluye `id`, `question`, `candidate_id`, `category`, `s
 evidencia o datos de suscripciones. El campo `question` sigue siendo la inicial.
 La disponibilidad se recalcula al leer según pausas/cierres; el paquete histórico
 no se reescribe y una respuesta voluntaria a una variante histórica sigue siendo válida.
+La consulta de pendientes usa la hora del servidor y el vencimiento persistido.
+Leer, abrir o descartar un aviso deja pendiente la invitación. Un evento `passed`,
+una respuesta vinculada o un recibo de respuesta aceptado la retiran de pendientes.
+Si coinciden varias vigentes, se devuelve la de creación más reciente, con el ID
+como desempate.
 Propiedad incorrecta o recurso inexistente devuelve 404. Conflictos de cuenta,
 idempotencia o falta de suscripción activa devuelven 409; límite de prueba 429 con
 `Retry-After: 60`; fecha/zona/keys inválidas 422. El 202 no acredita entrega push.

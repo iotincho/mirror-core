@@ -17,7 +17,12 @@ from src.core.exteriorization.catalog import CATALOG
 from src.core.exteriorization.contracts import EngineContext
 from src.core.exteriorization.engine import select_trigger
 from src.core.exteriorization.models import InvitationError
-from src.core.exteriorization.scheduling import expires_at, next_occurrence, scheduled_at
+from src.core.exteriorization.scheduling import (
+    generation_cutoff,
+    next_occurrence,
+    scheduled_at,
+    scheduled_expiry,
+)
 
 
 @pytest.fixture
@@ -49,7 +54,7 @@ def test_local_time_and_date_boundary():
     due = scheduled_at(date(2026, 10, 13), "20:30", "America/Argentina/Buenos_Aires")
     assert due == datetime(2026, 10, 13, 23, 30, tzinfo=UTC)
     assert next_occurrence(due, "20:30", "America/Argentina/Buenos_Aires").day == 14
-    assert expires_at(due, "America/Argentina/Buenos_Aires") == datetime(
+    assert generation_cutoff(due, "America/Argentina/Buenos_Aires") == datetime(
         2026,
         10,
         14,
@@ -58,13 +63,22 @@ def test_local_time_and_date_boundary():
         tzinfo=UTC,
     )
     late = scheduled_at(date(2026, 10, 13), "23:30", "America/Argentina/Buenos_Aires")
-    assert expires_at(late, "America/Argentina/Buenos_Aires") == datetime(
+    assert generation_cutoff(late, "America/Argentina/Buenos_Aires") == datetime(
         2026,
         10,
         14,
         3,
         tzinfo=UTC,
     )
+    assert scheduled_expiry(late) == scheduled_at(
+        date(2026, 10, 14), "23:30", "America/Argentina/Buenos_Aires"
+    )
+
+
+def test_scheduled_expiry_is_24_elapsed_hours_across_a_clock_change():
+    zone = "America/New_York"
+    due = scheduled_at(date(2026, 3, 7), "23:30", zone)
+    assert scheduled_expiry(due) == scheduled_at(date(2026, 3, 9), "00:30", zone)
 
 
 def test_dst_gap_uses_first_valid_minute_and_fold_uses_first_occurrence():

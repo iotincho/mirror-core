@@ -13,7 +13,7 @@ from src.core.exteriorization.journal_questions import (
 )
 from src.core.exteriorization.models import Invitation
 from src.core.exteriorization.question_policy import QuestionPolicy
-from src.core.exteriorization.scheduling import expires_at
+from src.core.exteriorization.scheduling import scheduled_expiry
 from src.core.journals.contracts import JournalQuestionContext
 from src.core.journals.errors import JournalError
 
@@ -100,9 +100,7 @@ class GenerateInvitation:
             local_date=day,
             timezone=preference.timezone,
             scheduled_at=due,
-            expires_at=expires_at(due, preference.timezone)
-            if kind == "scheduled"
-            else now + timedelta(minutes=5),
+            expires_at=scheduled_expiry(due) if kind == "scheduled" else now + timedelta(hours=2),
             occurrence_key=f"{preference.user_id}:{day}"
             if kind == "scheduled"
             else f"test:{preference.user_id}:{request_key}",

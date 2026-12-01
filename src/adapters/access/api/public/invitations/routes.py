@@ -3,15 +3,15 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
 from src.adapters.access.api.public.auth.cookies import COOKIE_NAME
 from src.adapters.access.api.public.invitations.schemas import (
     FeedbackInput,
     FeedbackRead,
-    InteractionsInput,
     InteractionsRead,
     InvitationRead,
+    PendingInvitationRead,
     PreferenceRead,
     PreferenceUpdate,
     SubscriptionCreate,
@@ -124,6 +124,11 @@ def build_router(
         service.public_key()
         return await service.test(user.id, fingerprint(request), payload.subscription_id, key)
 
+    @router.get("/invitations/pending", response_model=PendingInvitationRead | None)
+    async def pending_invitation(user: User, service: Service, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return await service.pending_invitation(user.id)
+
     @router.get("/invitations/{invitation_id}", response_model=InvitationRead)
     async def invitation(invitation_id: UUID, user: User, service: Service, queries: Journals):
         return await enrich(await service.get_invitation(user.id, invitation_id), user.id, queries)
@@ -150,7 +155,7 @@ def build_router(
     @router.post("/invitations/{invitation_id}/interactions", response_model=InteractionsRead)
     async def interactions(
         invitation_id: UUID,
-        payload: InteractionsInput,
+        payload: InvitationInteractions,
         user: User,
         service: Service,
         key: Annotated[UUID, Header(alias="Idempotency-Key")],
@@ -158,7 +163,7 @@ def build_router(
         return await service.activity.interactions(
             user.id,
             invitation_id,
-            InvitationInteractions(**payload.model_dump()),
+            payload,
             key,
         )
 

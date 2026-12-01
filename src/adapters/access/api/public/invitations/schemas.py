@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.adapters.access.api.public.schemas.journals import InvitationJournalRead
 from src.core.exteriorization.question_contracts import FeedbackValue
@@ -75,6 +75,12 @@ class TestInvitationRequest(BaseModel):
     subscription_id: UUID
 
 
+class PendingInvitationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    expires_at: datetime
+
+
 class InvitationRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -140,24 +146,6 @@ class TopicPauseRead(TopicPauseInput):
 class TopicPauseUndoRead(BaseModel):
     pause_id: UUID
     invitation_id: UUID
-
-
-class InteractionInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    event_id: UUID
-    invitation_question_id: UUID
-    kind: Literal["shown", "another_requested", "passed"]
-
-
-class InteractionsInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    events: tuple[InteractionInput, ...] = Field(min_length=1, max_length=32)
-
-    @model_validator(mode="after")
-    def unique_events(self):
-        if len({event.event_id for event in self.events}) != len(self.events):
-            raise ValueError("duplicate_interaction_event")
-        return self
 
 
 class InteractionsRead(BaseModel):

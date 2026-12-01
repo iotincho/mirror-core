@@ -3,7 +3,7 @@
 from zoneinfo import ZoneInfo
 
 from src.core.exteriorization.ports import Invitations
-from src.core.exteriorization.scheduling import expires_at, next_occurrence, scheduled_at
+from src.core.exteriorization.scheduling import generation_cutoff, next_occurrence, scheduled_at
 from src.use_cases.exteriorization.generate_invitation import GenerateInvitation
 
 
@@ -37,7 +37,7 @@ class ScheduleInvitations:
                 due_day = due.astimezone(ZoneInfo(preference.timezone)).date()
                 if due_day.isoweekday() not in preference.weekdays:
                     continue
-                if now >= expires_at(due, preference.timezone):
+                if now >= generation_cutoff(due, preference.timezone):
                     continue
                 if not await transaction.workspace_active(preference.user_id):
                     continue

@@ -132,6 +132,11 @@ class InvitationTransaction(SnapshotTracker, QuestionTransaction, PreparedQuesti
             .values(read_at=func.coalesce(Notification.read_at, when))
         )
 
+    async def pending_invitation(self, owner, now):
+        return self.track(
+            await self.repository.pending_invitation(self.session, owner, now), InvitationState
+        )
+
     async def history(self, owner, *, journal_reference=None):
         query = select(Invitation).where(
             Invitation.user_id == owner, Invitation.kind == "scheduled"

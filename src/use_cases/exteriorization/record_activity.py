@@ -190,13 +190,21 @@ class RecordInvitationActivity:
         async with self.repository.transaction() as transaction:
             await transaction.preference(owner)
             invitation = await transaction.invitation(owner, invitation_id)
-            for event in batch.events:
+            events = tuple(
+                event
+                if event.invitation_question_id is not None
+                else event.model_copy(
+                    update={"invitation_question_id": invitation.default_question_id}
+                )
+                for event in batch.events
+            )
+            for event in events:
                 self.check_question(invitation, event.invitation_question_id)
             previous = await transaction.activity_receipt(owner, "interactions", key, request_hash)
             if previous is not None:
                 return previous
             await transaction.record_interactions(
-                owner, invitation_id, batch.events, await transaction.now()
+                owner, invitation_id, events, await transaction.now()
             )
             body = {"recorded_event_ids": [str(event.event_id) for event in batch.events]}
             await transaction.save_activity_receipt(

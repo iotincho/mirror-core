@@ -238,6 +238,12 @@ ajeno o inexistente devuelve `404 invitation_topic_not_found`. Si la restricció
 cambió o venció, devuelve `409 topic_restriction_changed`; la PWA puede volver a
 consultar el listado. El recibo conserva el estado anterior como decisión manual.
 «Deshacer» desde una invitación sigue restaurando el estado previo de esa pausa.
+El estado restaurado se toma en cuenta en la siguiente selección, incluso al
+publicar una propuesta personal que ya estaba preparada. Siguen vigentes los
+descansos por exposiciones anteriores y los controles de evidencia. La restauración
+manual no deja una nota como evidencia de reapertura ni modifica los paquetes,
+respuestas o decisiones históricas. En una invitación ya emitida, sólo se recalcula
+la disponibilidad de sus variantes al leerla.
 
 La invitación pública incluye `id`, `question`, `candidate_id`, `category`, `source`,
 `engine_version`, `catalog_version`, `kind`, `local_date`, `timezone`, `scheduled_at`,

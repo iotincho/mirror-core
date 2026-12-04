@@ -441,6 +441,45 @@ async def test_all_topics_closed_omits_and_reserves_occurrence_without_relaxing_
     assert (await rows(repo, Invitation, owner))[0].id == invitation.id
 
 
+async def test_restore_returns_catalog_topic_to_selection_after_its_normal_rest(store):
+    repo, owner, service, invitation, now = await published(store)
+    question_id = invitation.questions.default_question_id
+    question = next(
+        q
+        for group in invitation.questions.question_groups
+        for q in group.questions
+        if q.id == question_id
+    )
+    await service.activity.interactions(owner, invitation.id, shown(question), uuid4())
+    async with repo.transaction() as transaction:
+        topic = await transaction.feedback_topic(owner, invitation.id, question_id)
+    async with repo.sessions.begin() as session:
+        await session.execute(
+            update(InvitationTopic)
+            .where(InvitationTopic.user_id == owner)
+            .values(status="closed", restricted_at=now)
+        )
+
+    restricted = await service.get_invitation(owner, invitation.id)
+    assert question_id not in restricted.available_question_ids
+    current = next(item for item in await service.restricted_topics(owner) if item.id == topic.id)
+    await service.activity.restore_topic(owner, current.id, current.revision, uuid4())
+
+    restored = await service.get_invitation(owner, invitation.id)
+    assert restored.question_set == invitation.question_set
+    assert question_id in restored.available_question_ids
+    scheduler = ScheduleInvitations(repo)
+    during_rest = await due_now(repo, owner, now + timedelta(days=3))
+    assert await scheduler.execute(during_rest) == 0
+    after_rest = await due_now(repo, owner, now + timedelta(days=10))
+    assert await scheduler.execute(after_rest) == 1
+    invitations = await rows(repo, Invitation, owner)
+    assert len(invitations) == 2
+    new_invitation = next(item for item in invitations if item.id != invitation.id)
+    assert new_invitation.candidate_id == invitation.candidate_id
+    assert len(new_invitation.question_set["question_groups"]) == 1
+
+
 async def test_test_invitation_activity_does_not_consume_real_topic_history(store):
     repo, owner, service, subscriptions = await setup(store, devices=1)
     invitation = await service.test(owner, "session-0", subscriptions[0].id, uuid4())

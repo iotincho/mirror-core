@@ -9,6 +9,7 @@ def invitation_status(code):
         "subscription_not_found",
         "invitation_question_not_found",
         "topic_pause_not_found",
+        "invitation_topic_not_found",
     }:
         return 404
     if code in {
@@ -20,6 +21,7 @@ def invitation_status(code):
         "invitation_topic_unavailable",
         "invitation_topic_restricted",
         "topic_pause_superseded",
+        "topic_restriction_changed",
     }:
         return 409
     if code == "test_rate_limited":

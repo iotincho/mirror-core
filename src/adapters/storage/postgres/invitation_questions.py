@@ -298,15 +298,18 @@ class QuestionTransaction:
         question = await ensure_question(self.session, owner, invitation_id, question_id)
         if question.topic_id is None:
             return None
+        return await self.topic_for_update(owner, question.topic_id)
+
+    async def topic_for_update(self, owner, topic_id):
         row = await self.session.scalar(
             select(InvitationTopic)
             .where(
-                InvitationTopic.id == question.topic_id,
+                InvitationTopic.id == topic_id,
                 InvitationTopic.user_id == owner,
             )
             .with_for_update()
         )
-        return topic_snapshot(row)
+        return topic_snapshot(row) if row is not None else None
 
     async def save_topic(self, topic):
         row = await self.session.get(InvitationTopic, topic.id)

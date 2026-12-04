@@ -148,6 +148,18 @@ class TopicPauseUndoRead(BaseModel):
     invitation_id: UUID
 
 
+class TopicRestoreInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class TopicRestoreRead(BaseModel):
+    id: UUID
+    status: Literal["open"]
+    revision: str
+    restored_at: datetime
+
+
 class InteractionsRead(BaseModel):
     recorded_event_ids: tuple[UUID, ...]
 

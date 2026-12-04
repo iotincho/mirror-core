@@ -20,6 +20,8 @@ from src.adapters.access.api.public.invitations.schemas import (
     TopicPauseInput,
     TopicPauseRead,
     TopicPauseUndoRead,
+    TopicRestoreInput,
+    TopicRestoreRead,
 )
 from src.core.auth.identity import AuthenticatedUser
 from src.core.exteriorization.models import (
@@ -75,6 +77,16 @@ def build_router(
     async def restricted_topics(user: User, service: Service, response: Response):
         response.headers["Cache-Control"] = "no-store"
         return await service.restricted_topics(user.id)
+
+    @router.post("/topics/{topic_id}/restore", response_model=TopicRestoreRead)
+    async def restore_topic(
+        topic_id: UUID,
+        payload: TopicRestoreInput,
+        user: User,
+        service: Service,
+        key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    ):
+        return await service.activity.restore_topic(user.id, topic_id, payload.revision, key)
 
     @router.put("/preferences", response_model=PreferenceRead)
     async def configure(

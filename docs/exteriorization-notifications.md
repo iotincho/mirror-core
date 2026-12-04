@@ -245,6 +245,13 @@ manual no deja una nota como evidencia de reapertura ni modifica los paquetes,
 respuestas o decisiones históricas. En una invitación ya emitida, sólo se recalcula
 la disponibilidad de sus variantes al leerla.
 
+En Ajustes, la PWA muestra `closed` y `do_not_prompt` como «Cerrado» y conserva
+el valor de la API. Para restaurar, envía `revision` tal como llegó en el listado
+y conserva la misma clave y el mismo cuerpo si pierde la respuesta. Tras un `200`
+actualiza el listado, porque el recibo puede corresponder a una restauración
+anterior. Ante `topic_restriction_changed`, recarga el listado y pide una nueva
+acción si el tema aún está restringido. Una nueva acción usa una clave nueva.
+
 La invitación pública incluye `id`, `question`, `candidate_id`, `category`, `source`,
 `engine_version`, `catalog_version`, `kind`, `local_date`, `timezone`, `scheduled_at`,
 `expires_at`, `created_at` y `first_opened_at`. Agrega `question_schema_version`,

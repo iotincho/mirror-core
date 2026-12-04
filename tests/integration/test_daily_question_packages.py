@@ -167,16 +167,21 @@ async def test_topic_restore_is_owner_scoped_and_replays_without_erasing_new_fee
     _, (_, other) = store
     question = invitation.questions.question_groups[0].questions[1]
     await service.activity.feedback(owner, invitation.id, feedback(question, value), uuid4())
-    (topic,) = await service.restricted_topics(owner)
-    path = f"/exteriorization/topics/{topic.id}/restore"
-    payload = {"revision": topic.revision}
     headers = {"Idempotency-Key": str(uuid4())}
     app.dependency_overrides[get_invitations] = lambda: service
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
+        listing_path = "/exteriorization/topics/restricted"
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+        listed = await client.get(listing_path)
+        assert listed.status_code == 200
+        (topic,) = listed.json()
+        path = f"/exteriorization/topics/{topic['id']}/restore"
+        payload = {"revision": topic["revision"]}
         app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=other)
+        assert (await client.get(listing_path)).json() == []
         foreign = await client.post(path, json=payload, headers=headers)
         assert foreign.status_code == 404 and foreign.json() == {
             "detail": "invitation_topic_not_found"
@@ -187,9 +192,9 @@ async def test_topic_restore_is_owner_scoped_and_replays_without_erasing_new_fee
         assert restored.status_code == 200, restored.text
         result = restored.json()
         assert set(result) == {"id", "status", "revision", "restored_at"}
-        assert result["id"] == str(topic.id) and result["status"] == "open"
-        assert result["revision"] != topic.revision
-        assert await service.restricted_topics(owner) == ()
+        assert result["id"] == topic["id"] and result["status"] == "open"
+        assert result["revision"] != topic["revision"]
+        assert (await client.get(listing_path)).json() == []
 
         await service.activity.feedback(owner, invitation.id, feedback(question, "closed"), uuid4())
         replay = await client.post(path, json=payload, headers=headers)
@@ -212,7 +217,7 @@ async def test_topic_restore_is_owner_scoped_and_replays_without_erasing_new_fee
             )
         ).all()
         assert len(receipts) == 1
-        assert receipts[0].response["previous_status"] == topic.status
+        assert receipts[0].response["previous_status"] == topic["status"]
 
 
 async def test_topic_restore_rolls_back_with_its_receipt_and_can_retry(store, monkeypatch):
@@ -255,6 +260,53 @@ async def test_concurrent_restores_only_apply_one_decision(store):
         "open",
         "topic_restriction_changed",
     ]
+
+
+async def test_restore_at_exact_pause_expiry_requires_refresh(store, monkeypatch):
+    repo, owner, service, invitation, _ = await published(store)
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question, "not_now"), uuid4())
+    app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+    app.dependency_overrides[get_invitations] = lambda: service
+    listing_path = "/exteriorization/topics/restricted"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        (topic,) = (await client.get(listing_path)).json()
+
+        async def expiry_clock(_session):
+            return datetime.fromisoformat(topic["paused_until"])
+
+        monkeypatch.setattr(repo, "now", expiry_clock)
+        result = await client.post(
+            f"/exteriorization/topics/{topic['id']}/restore",
+            json={"revision": topic["revision"]},
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        assert result.status_code == 409
+        assert result.json() == {"detail": "topic_restriction_changed"}
+        assert (await client.get(listing_path)).json() == []
+
+
+async def test_concurrent_close_cannot_be_lost_to_restore(store):
+    _, owner, service, invitation, _ = await published(store)
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question, "not_now"), uuid4())
+    (topic,) = await service.restricted_topics(owner)
+
+    async def restore():
+        try:
+            return await service.activity.restore_topic(owner, topic.id, topic.revision, uuid4())
+        except InvitationError as error:
+            assert error.code == "topic_restriction_changed"
+            return None
+
+    await asyncio.gather(
+        service.activity.feedback(owner, invitation.id, feedback(question, "closed"), uuid4()),
+        restore(),
+    )
+    (current,) = await service.restricted_topics(owner)
+    assert current.id == topic.id and current.status == "closed"
 
 
 def shown(question, *, identifier=None, kind="shown"):

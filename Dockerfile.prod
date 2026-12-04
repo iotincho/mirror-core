@@ -40,6 +40,9 @@ RUN python -c "from alembic.config import Config; \
     assert usage_paths.isdisjoint(public_app.openapi()['paths']); \
     assert execute_processing.task_name == 'processing.execute'"
 
+ARG IMAGE_SENTRY_RELEASE=""
+ENV SENTRY_RELEASE=${IMAGE_SENTRY_RELEASE}
+
 USER el-espejo
 
 EXPOSE 8000

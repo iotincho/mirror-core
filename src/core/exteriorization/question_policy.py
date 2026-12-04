@@ -1,6 +1,7 @@
 """Conservative, pure rules for candidate eligibility and explicit topic boundaries."""
 
 from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import Literal
 from uuid import UUID
 
@@ -22,11 +23,14 @@ class QuestionPolicy(FrozenQuestionModel):
     general_every: int = Field(default=4, ge=2)
 
 
+RestrictedTopicStatus = Literal["paused", "closed", "do_not_prompt"]
+
+
 class TopicState(FrozenQuestionModel):
     id: UUID
     user_id: UUID
     scope: Literal["personal", "catalog"]
-    status: Literal["open", "paused", "closed", "do_not_prompt"] = "open"
+    status: Literal["open"] | RestrictedTopicStatus = "open"
     restricted_at: AwareDatetime | None = None
     paused_until: AwareDatetime | None = None
     last_feedback_sequence: int = Field(default=0, ge=0)
@@ -45,6 +49,18 @@ class TopicState(FrozenQuestionModel):
         if (self.reopened_at is None) != (self.reopened_by_document_id is None):
             raise ValueError("topic_reopening_requires_evidence")
         return self
+
+    def restriction_revision(self) -> str:
+        return sha256(self.model_dump_json().encode()).hexdigest()
+
+
+class RestrictedTopic(FrozenQuestionModel):
+    id: UUID
+    label: str = Field(repr=False)
+    status: RestrictedTopicStatus
+    restricted_at: AwareDatetime
+    paused_until: AwareDatetime | None
+    revision: str
 
 
 class TopicFeedback(FrozenQuestionModel):

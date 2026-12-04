@@ -1,6 +1,6 @@
 """Question membership and SQL projections; selection and boundary rules remain in core."""
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from src.adapters.storage.postgres.invitation_models import Invitation, InvitationResponse
@@ -12,8 +12,11 @@ from src.adapters.storage.postgres.invitation_question_models import (
     InvitationQuestionRecord,
     InvitationTopic,
 )
+from src.adapters.storage.postgres.question_preparation_models import PersonalTopicDescription
+from src.core.exteriorization.catalog import CATALOG
 from src.core.exteriorization.curated_questions import CatalogTopicFact
 from src.core.exteriorization.models import InvitationError
+from src.core.exteriorization.personalization import TopicDescription
 from src.core.exteriorization.question_contracts import (
     InvitationQuestionSet,
     InvitationResponseReference,
@@ -111,6 +114,30 @@ def topic_snapshot(row):
 
 
 class QuestionTransaction:
+    async def restricted_topics(self, owner, now):
+        rows = await self.session.execute(
+            select(InvitationTopic, PersonalTopicDescription.label)
+            .outerjoin(
+                PersonalTopicDescription, PersonalTopicDescription.topic_id == InvitationTopic.id
+            )
+            .where(
+                InvitationTopic.user_id == owner,
+                or_(
+                    InvitationTopic.status.in_(("closed", "do_not_prompt")),
+                    and_(InvitationTopic.status == "paused", InvitationTopic.paused_until > now),
+                ),
+            )
+            .order_by(InvitationTopic.restricted_at.desc(), InvitationTopic.id)
+        )
+        catalog_labels = {item.candidate_id: item.question for item in CATALOG}
+        return tuple(
+            TopicDescription(
+                topic=topic_snapshot(row),
+                label=label or catalog_labels.get(row.catalog_key) or "Tema sin nombre",
+            )
+            for row, label in rows
+        )
+
     async def catalog_state(self, owner, topics):
         if topics:
             await self.session.execute(

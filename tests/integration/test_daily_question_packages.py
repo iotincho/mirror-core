@@ -27,15 +27,18 @@ from src.adapters.storage.postgres.invitation_question_models import (
     InvitationOccurrence,
     InvitationTopic,
 )
+from src.adapters.storage.postgres.question_preparation_models import PersonalTopicDescription
 from src.bootstrap.auth import require_authenticated
 from src.bootstrap.invitations import get_invitations
 from src.bootstrap.public_api import app
+from src.bootstrap.settings import get_settings
 from src.core.exteriorization.curated_questions import catalog_topics
 from src.core.exteriorization.models import InvitationError
 from src.core.exteriorization.question_contracts import (
     InvitationFeedbackChoice,
     InvitationInteractions,
 )
+from src.use_cases.exteriorization.configure_invitations import ConfigureInvitations
 from src.use_cases.exteriorization.schedule_invitations import ScheduleInvitations
 
 pytestmark = [
@@ -53,6 +56,104 @@ async def published(store):
     assert await ScheduleInvitations(repo).execute(now) == 1
     row = (await rows(repo, Invitation, owner))[0]
     return repo, owner, service, await service.get_invitation(owner, row.id), now
+
+
+async def test_restricted_topics_are_current_private_and_keep_distinct_statuses(store, monkeypatch):
+    repo, (owner, other) = store
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+
+    async def clock(_session):
+        return now
+
+    monkeypatch.setattr(repo, "now", clock)
+    settings = get_settings().model_copy(update={"auth_session_secret": "synthetic-session-secret"})
+    monkeypatch.setattr("src.bootstrap.auth.get_settings", lambda: settings)
+    paused = InvitationTopic(
+        id=uuid4(),
+        user_id=owner,
+        scope="personal",
+        status="paused",
+        restricted_at=now - timedelta(days=1),
+        paused_until=now + timedelta(days=6),
+    )
+    closed = InvitationTopic(
+        id=uuid4(),
+        user_id=owner,
+        scope="catalog",
+        catalog_key="daily_01",
+        status="closed",
+        restricted_at=now - timedelta(days=2),
+    )
+    blocked = InvitationTopic(
+        id=uuid4(),
+        user_id=owner,
+        scope="personal",
+        status="do_not_prompt",
+        restricted_at=now - timedelta(days=3),
+    )
+    async with repo.sessions.begin() as session:
+        session.add_all(
+            [
+                paused,
+                closed,
+                blocked,
+                InvitationTopic(
+                    id=uuid4(),
+                    user_id=owner,
+                    scope="personal",
+                    status="paused",
+                    restricted_at=now - timedelta(days=7),
+                    paused_until=now,
+                ),
+                InvitationTopic(id=uuid4(), user_id=owner, scope="personal", status="open"),
+            ]
+        )
+        await session.flush()
+        session.add(
+            PersonalTopicDescription(topic_id=paused.id, label="Un tema personal", evidence=[])
+        )
+
+    app.dependency_overrides[get_invitations] = lambda: ConfigureInvitations(repo)
+    path = "/exteriorization/topics/restricted"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get(path)).status_code == 401
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=other)
+        empty = await client.get(path, params={"user_id": str(owner)})
+        assert empty.status_code == 200 and empty.json() == []
+
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+        response = await client.get(path)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        items = response.json()
+        assert [item["id"] for item in items] == [str(x.id) for x in (paused, closed, blocked)]
+        assert [item["status"] for item in items] == ["paused", "closed", "do_not_prompt"]
+        assert [item["label"] for item in items] == [
+            "Un tema personal",
+            "¿Cómo estuvo tu día?",
+            "Tema sin nombre",
+        ]
+        assert set(items[0]) == {
+            "id",
+            "label",
+            "status",
+            "restricted_at",
+            "paused_until",
+            "revision",
+        }
+        assert datetime.fromisoformat(items[0]["paused_until"]) == paused.paused_until
+        assert items[1]["paused_until"] is None
+        assert (await client.get(path)).json() == items
+
+        async with repo.sessions.begin() as session:
+            await session.execute(
+                update(InvitationTopic)
+                .where(InvitationTopic.id == paused.id)
+                .values(last_feedback_sequence=1)
+            )
+        assert (await client.get(path)).json()[0]["revision"] != items[0]["revision"]
 
 
 def feedback(question, value="closed"):

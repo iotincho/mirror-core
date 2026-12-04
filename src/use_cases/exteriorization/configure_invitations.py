@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from src.core.exteriorization.models import InvitationError
 from src.core.exteriorization.ports import Invitations, PushRegistration
+from src.core.exteriorization.question_policy import RestrictedTopic
 from src.core.exteriorization.scheduling import next_occurrence, normalize_weekdays
 from src.use_cases.exteriorization.generate_invitation import GenerateInvitation
 from src.use_cases.exteriorization.record_activity import RecordInvitationActivity
@@ -142,6 +143,21 @@ class ConfigureInvitations:
     async def pending_invitation(self, user_id):
         async with self.repository.transaction() as transaction:
             return await transaction.pending_invitation(user_id, await transaction.now())
+
+    async def restricted_topics(self, user_id: UUID) -> tuple[RestrictedTopic, ...]:
+        async with self.repository.transaction() as transaction:
+            topics = await transaction.restricted_topics(user_id, await transaction.now())
+        return tuple(
+            RestrictedTopic(
+                id=item.topic.id,
+                label=item.label,
+                status=item.topic.status,
+                restricted_at=item.topic.restricted_at,
+                paused_until=item.topic.paused_until,
+                revision=item.topic.restriction_revision(),
+            )
+            for item in topics
+        )
 
     async def get_invitation(self, user_id, invitation_id):
         async with self.repository.transaction() as transaction:

@@ -32,6 +32,7 @@ from src.core.exteriorization.question_contracts import (
     InvitationFeedbackChoice,
     InvitationInteractions,
 )
+from src.core.exteriorization.question_policy import RestrictedTopic
 from src.use_cases.exteriorization.configure_invitations import ConfigureInvitations
 
 
@@ -69,6 +70,11 @@ def build_router(
     @router.get("/preferences", response_model=PreferenceRead)
     async def preferences(user: User, service: Service) -> InvitationPreference:
         return await service.preferences(user.id)
+
+    @router.get("/topics/restricted", response_model=list[RestrictedTopic])
+    async def restricted_topics(user: User, service: Service, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return await service.restricted_topics(user.id)
 
     @router.put("/preferences", response_model=PreferenceRead)
     async def configure(

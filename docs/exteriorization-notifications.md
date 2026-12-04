@@ -208,6 +208,7 @@ el origen público detrás de Nginx/HTTPS. No se habilita CORS con credenciales.
 | Método/ruta interna | Entrada/salida |
 | --- | --- |
 | `GET /exteriorization/preferences` | `enabled`, `local_time`, `timezone`, `weekdays`, `next_due_at`. |
+| `GET /exteriorization/topics/restricted` | Lista de temas restringidos de la cuenta autenticada, incluso con la programación desactivada. Devuelve `id`, `label`, `status`, `restricted_at`, `paused_until` y `revision`. |
 | `PUT /exteriorization/preferences` | `{ "enabled": true, "local_time": "20:30", "timezone": "America/Argentina/Buenos_Aires", "weekdays": [1, 3, 5] }`. Habilitar no requiere suscripción ni VAPID. |
 | `GET /exteriorization/push/public-key` | `{ "public_key": "…" }`. |
 | `POST /exteriorization/push/subscriptions` | Objeto PushSubscription `{ "endpoint": "…", "keys": { "p256dh": "…", "auth": "…" }, "expirationTime": null }`; devuelve solo `{ "id": "UUID", "active": true, "binding_id": "UUID" }`. |
@@ -222,6 +223,13 @@ el origen público detrás de Nginx/HTTPS. No se habilita CORS con credenciales.
 | `POST /exteriorization/invitations/{id}/interactions` | Lote idempotente de hasta 32 interacciones, incluyendo `passed` para omitir la invitación. |
 | `POST /v2/documents` | `invitation_id` e `invitation_question_id` opcionales, con su `Idempotency-Key` habitual. |
 | `POST /v2/documents/files` | Multipart de texto con las mismas referencias opcionales de invitación y journal que el alta de documentos. |
+
+La lista de temas devuelve las pausas con `paused_until` estrictamente posterior
+al momento de la consulta y los estados `closed` y `do_not_prompt` por separado.
+Se ordena desde la restricción más reciente y es `[]` cuando no hay restricciones.
+La etiqueta personal proviene del tema guardado y la de catálogo de su pregunta
+de referencia. `revision` es opaca y cambia al cambiar el estado del tema o su
+secuencia de feedback. La respuesta usa `Cache-Control: no-store`.
 
 La invitación pública incluye `id`, `question`, `candidate_id`, `category`, `source`,
 `engine_version`, `catalog_version`, `kind`, `local_date`, `timezone`, `scheduled_at`,

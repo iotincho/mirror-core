@@ -40,6 +40,13 @@ RUN python -c "from alembic.config import Config; \
     assert usage_paths.isdisjoint(public_app.openapi()['paths']); \
     assert execute_processing.task_name == 'processing.execute'"
 
+RUN python -c "import asyncio; import httpx; \
+    from src.bootstrap.public_api import app; \
+    transport = httpx.ASGITransport(app=app); \
+    client = httpx.AsyncClient(transport=transport, base_url='http://test'); \
+    response = asyncio.run(client.get('/health')); \
+    assert response.status_code == 200, f'/health returned {response.status_code}'"
+
 ARG IMAGE_SENTRY_RELEASE=""
 ENV SENTRY_RELEASE=${IMAGE_SENTRY_RELEASE}
 

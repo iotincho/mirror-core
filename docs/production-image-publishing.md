@@ -29,6 +29,9 @@ Las imágenes se publican con un tag inmutable `YYYY.MM.DD-NNN`, por ejemplo
 referencia de conveniencia. Un despliegue de producción debe indicar siempre el tag
 versionado, nunca `latest`.
 
+El workflow también incorpora ese tag en `SENTRY_RELEASE=mirror-core@<tag>` al
+construir la imagen. Ver [Sentry](sentry.md) para la configuración del despliegue.
+
 La PWA se publica como estáticos compilados. El runtime que la despliegue debe
 enrutar `/api/*` al backend: la imagen de la PWA no contiene ni conoce las
 credenciales del backend.

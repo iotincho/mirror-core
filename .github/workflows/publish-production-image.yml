@@ -66,6 +66,8 @@ jobs:
           context: .
           file: Dockerfile.prod
           push: true
+          build-args: |
+            IMAGE_SENTRY_RELEASE=mirror-core@${{ steps.version.outputs.version }}
           tags: |
             ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
             ${{ env.IMAGE }}:latest

@@ -5,7 +5,6 @@ ningún DSN real en el repositorio. Para activarlo en producción:
 
 ```dotenv
 SENTRY_DSN=<DSN del proyecto backend>
-SENTRY_RELEASE=mirror-core@<version desplegada>
 SENTRY_TRACES_SAMPLE_RATE=1.0
 ENVIRONMENT=production
 ```
@@ -15,6 +14,11 @@ inicializa en WORKER_STARTUP; el dispatcher lo inicializa al arrancar. Comparten
 proyecto y se distinguen con `service=api`, `processing-worker` y
 `processing-dispatcher`. El Compose de mirror-deploy pasa estas variables a los
 tres servicios. Recrear sus contenedores aplica la configuración nueva.
+
+CI incorpora `SENTRY_RELEASE=mirror-core@<tag>` en la imagen de producción con
+el mismo tag versionado que publica en Docker Hub y Git. API, worker y dispatcher
+leen ese valor de la imagen. En el despliegue, eliminar la clave `SENTRY_RELEASE`
+del `.env` para que `env_file` no la sobrescriba.
 
 Se capturan errores inesperados/5xx de HTTP, rechazos 4xx en escrituras,
 desconexiones de subidas observadas por ASGI, fallos del stream SSE, fallos de

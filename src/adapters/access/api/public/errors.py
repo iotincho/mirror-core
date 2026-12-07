@@ -9,6 +9,7 @@ def invitation_status(code):
         "subscription_not_found",
         "invitation_question_not_found",
         "topic_pause_not_found",
+        "topic_restore_not_found",
         "invitation_topic_not_found",
     }:
         return 404

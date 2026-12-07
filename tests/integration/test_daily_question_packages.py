@@ -191,7 +191,7 @@ async def test_topic_restore_is_owner_scoped_and_replays_without_erasing_new_fee
         restored = await client.post(path, json=payload, headers=headers)
         assert restored.status_code == 200, restored.text
         result = restored.json()
-        assert set(result) == {"id", "status", "revision", "restored_at"}
+        assert set(result) == {"id", "status", "revision", "restored_at", "restore_id"}
         assert result["id"] == topic["id"] and result["status"] == "open"
         assert result["revision"] != topic["revision"]
         assert (await client.get(listing_path)).json() == []
@@ -240,6 +240,72 @@ async def test_topic_restore_rolls_back_with_its_receipt_and_can_retry(store, mo
     assert await service.restricted_topics(owner) == (topic,)
     restored = await service.activity.restore_topic(owner, topic.id, topic.revision, key)
     assert restored["status"] == "open"
+    assert await service.restricted_topics(owner) == ()
+
+
+@pytest.mark.parametrize("value", ["not_now", "closed", "do_not_prompt"])
+async def test_undo_restore_preserves_the_previous_restriction_and_replays(store, value):
+    _, owner, service, invitation, _ = await published(store)
+    _, (_, other) = store
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question, value), uuid4())
+    (before,) = await service.restricted_topics(owner)
+    app.dependency_overrides[get_invitations] = lambda: service
+    app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        path = f"/exteriorization/topics/{before.id}/restore"
+        restore = await client.post(
+            path,
+            json={"revision": before.revision},
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        assert restore.status_code == 200, restore.text
+        undo_path = f"{path}/{restore.json()['restore_id']}/undo"
+        undo_key = {"Idempotency-Key": str(uuid4())}
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=other)
+        foreign = await client.post(undo_path, headers=undo_key)
+        assert foreign.status_code == 404
+        assert foreign.json() == {"detail": "topic_restore_not_found"}
+
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+        undo = await client.post(undo_path, headers=undo_key)
+        assert undo.status_code == 200, undo.text
+        (after,) = await service.restricted_topics(owner)
+        assert after.revision != before.revision
+        assert after.model_dump(exclude={"revision"}) == before.model_dump(exclude={"revision"})
+        assert undo.json() == {
+            "id": str(after.id),
+            "status": after.status,
+            "revision": after.revision,
+        }
+
+        await service.activity.feedback(owner, invitation.id, feedback(question), uuid4())
+        (newer,) = await service.restricted_topics(owner)
+        replay = await client.post(undo_path, headers=undo_key)
+        assert replay.json() == undo.json()
+        stale = await client.post(undo_path, headers={"Idempotency-Key": str(uuid4())})
+        assert stale.status_code == 409
+        assert stale.json() == {"detail": "topic_restriction_changed"}
+        assert await service.restricted_topics(owner) == (newer,)
+
+
+async def test_undo_restore_does_not_revive_an_expired_pause(store, monkeypatch):
+    repo, owner, service, invitation, _ = await published(store)
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question, "not_now"), uuid4())
+    (topic,) = await service.restricted_topics(owner)
+    restored = await service.activity.restore_topic(owner, topic.id, topic.revision, uuid4())
+
+    async def expiry_clock(_session):
+        return topic.paused_until
+
+    monkeypatch.setattr(repo, "now", expiry_clock)
+    with pytest.raises(InvitationError, match="topic_restriction_changed"):
+        await service.activity.undo_topic_restore(
+            owner, topic.id, UUID(restored["restore_id"]), uuid4()
+        )
     assert await service.restricted_topics(owner) == ()
 
 

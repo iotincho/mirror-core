@@ -209,7 +209,8 @@ el origen público detrás de Nginx/HTTPS. No se habilita CORS con credenciales.
 | --- | --- |
 | `GET /exteriorization/preferences` | `enabled`, `local_time`, `timezone`, `weekdays`, `next_due_at`. |
 | `GET /exteriorization/topics/restricted` | Lista de temas restringidos de la cuenta autenticada, incluso con la programación desactivada. Devuelve `id`, `label`, `status`, `restricted_at`, `paused_until` y `revision`. |
-| `POST /exteriorization/topics/{topic_id}/restore` | `{ "revision": "…" }` del listado y `Idempotency-Key: UUID`. Devuelve `id`, `status: "open"`, `revision` y `restored_at`. |
+| `POST /exteriorization/topics/{topic_id}/restore` | `{ "revision": "…" }` del listado y `Idempotency-Key: UUID`. Devuelve `id`, `status: "open"`, `revision`, `restored_at` y `restore_id`. |
+| `POST /exteriorization/topics/{topic_id}/restore/{restore_id}/undo` | `Idempotency-Key: UUID`, sin cuerpo. Devuelve `id`, la nueva `revision` y el estado restringido restaurado. |
 | `PUT /exteriorization/preferences` | `{ "enabled": true, "local_time": "20:30", "timezone": "America/Argentina/Buenos_Aires", "weekdays": [1, 3, 5] }`. Habilitar no requiere suscripción ni VAPID. |
 | `GET /exteriorization/push/public-key` | `{ "public_key": "…" }`. |
 | `POST /exteriorization/push/subscriptions` | Objeto PushSubscription `{ "endpoint": "…", "keys": { "p256dh": "…", "auth": "…" }, "expirationTime": null }`; devuelve solo `{ "id": "UUID", "active": true, "binding_id": "UUID" }`. |
@@ -251,6 +252,13 @@ y conserva la misma clave y el mismo cuerpo si pierde la respuesta. Tras un `200
 actualiza el listado, porque el recibo puede corresponder a una restauración
 anterior. Ante `topic_restriction_changed`, recarga el listado y pide una nueva
 acción si el tema aún está restringido. Una nueva acción usa una clave nueva.
+
+Deshacer una reactivación repone el estado y las fechas del recibo de la cuenta
+activa. Verifica que la revisión abierta siga vigente. Un recibo ajeno o de otro
+tema devuelve `404 topic_restore_not_found`. Una decisión posterior o una pausa
+ya vencida devuelve `409 topic_restriction_changed`. Una repetición de la misma
+solicitud devuelve su recibo. Los recibos previos a esta operación devuelven
+`restore_id: null` al reintentar la reactivación.
 
 La invitación pública incluye `id`, `question`, `candidate_id`, `category`, `source`,
 `engine_version`, `catalog_version`, `kind`, `local_date`, `timezone`, `scheduled_at`,

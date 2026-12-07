@@ -22,6 +22,7 @@ from src.adapters.access.api.public.invitations.schemas import (
     TopicPauseUndoRead,
     TopicRestoreInput,
     TopicRestoreRead,
+    TopicRestoreUndoRead,
 )
 from src.core.auth.identity import AuthenticatedUser
 from src.core.exteriorization.models import (
@@ -87,6 +88,19 @@ def build_router(
         key: Annotated[UUID, Header(alias="Idempotency-Key")],
     ):
         return await service.activity.restore_topic(user.id, topic_id, payload.revision, key)
+
+    @router.post(
+        "/topics/{topic_id}/restore/{restore_id}/undo",
+        response_model=TopicRestoreUndoRead,
+    )
+    async def undo_topic_restore(
+        topic_id: UUID,
+        restore_id: UUID,
+        user: User,
+        service: Service,
+        key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    ):
+        return await service.activity.undo_topic_restore(user.id, topic_id, restore_id, key)
 
     @router.put("/preferences", response_model=PreferenceRead)
     async def configure(

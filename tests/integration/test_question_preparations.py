@@ -354,6 +354,37 @@ async def test_only_explicit_current_intent_reopens_known_restricted_topic(
             assert topic.reopened_by_document_id == env.document.id
 
 
+async def test_prepared_proposal_uses_manual_restore_at_publication(environment):
+    env = environment
+    async with env.repo.transaction() as transaction:
+        fact = (await transaction.personal_question_facts(env.owner, env.result.proposals))[0]
+        await transaction.save_topic(
+            fact.topic.model_copy(
+                update={"status": "closed", "restricted_at": env.now - timedelta(minutes=10)}
+            )
+        )
+    proposal = env.result.proposals[0].model_copy(update={"existing_topic_id": fact.topic.id})
+    env.provider.propose.return_value = (TopicProposals(proposals=[proposal]), {})
+    await ready(env)
+
+    (restricted,) = await env.service.restricted_topics(env.owner)
+    assert restricted.id == fact.topic.id
+    await env.service.activity.restore_topic(env.owner, restricted.id, restricted.revision, uuid4())
+    invitation = await publish(env)
+
+    assert invitation.source == "personalized"
+    assert invitation.candidate_id == f"personal:{fact.topic.id}"
+    assert invitation.question == proposal.questions.middle
+    assert env.provider.propose.await_count == 1
+    published_invitation = await env.service.get_invitation(env.owner, invitation.id)
+    async with env.repo.transaction() as transaction:
+        topic = await transaction.feedback_topic(
+            env.owner, invitation.id, published_invitation.questions.default_question_id
+        )
+    assert topic.status == "open"
+    assert topic.reopened_at is None and topic.reopened_by_document_id is None
+
+
 async def test_concurrent_finalizers_publish_one_prepared_occurrence(environment):
     env = environment
     await ready(env)

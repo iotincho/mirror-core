@@ -27,15 +27,19 @@ from src.adapters.storage.postgres.invitation_question_models import (
     InvitationOccurrence,
     InvitationTopic,
 )
+from src.adapters.storage.postgres.invitation_questions import QuestionTransaction
+from src.adapters.storage.postgres.question_preparation_models import PersonalTopicDescription
 from src.bootstrap.auth import require_authenticated
 from src.bootstrap.invitations import get_invitations
 from src.bootstrap.public_api import app
+from src.bootstrap.settings import get_settings
 from src.core.exteriorization.curated_questions import catalog_topics
 from src.core.exteriorization.models import InvitationError
 from src.core.exteriorization.question_contracts import (
     InvitationFeedbackChoice,
     InvitationInteractions,
 )
+from src.use_cases.exteriorization.configure_invitations import ConfigureInvitations
 from src.use_cases.exteriorization.schedule_invitations import ScheduleInvitations
 
 pytestmark = [
@@ -55,8 +59,320 @@ async def published(store):
     return repo, owner, service, await service.get_invitation(owner, row.id), now
 
 
+async def test_restricted_topics_are_current_private_and_keep_distinct_statuses(store, monkeypatch):
+    repo, (owner, other) = store
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+
+    async def clock(_session):
+        return now
+
+    monkeypatch.setattr(repo, "now", clock)
+    settings = get_settings().model_copy(update={"auth_session_secret": "synthetic-session-secret"})
+    monkeypatch.setattr("src.bootstrap.auth.get_settings", lambda: settings)
+    paused = InvitationTopic(
+        id=uuid4(),
+        user_id=owner,
+        scope="personal",
+        status="paused",
+        restricted_at=now - timedelta(days=1),
+        paused_until=now + timedelta(days=6),
+    )
+    closed = InvitationTopic(
+        id=uuid4(),
+        user_id=owner,
+        scope="catalog",
+        catalog_key="daily_01",
+        status="closed",
+        restricted_at=now - timedelta(days=2),
+    )
+    blocked = InvitationTopic(
+        id=uuid4(),
+        user_id=owner,
+        scope="personal",
+        status="do_not_prompt",
+        restricted_at=now - timedelta(days=3),
+    )
+    async with repo.sessions.begin() as session:
+        session.add_all(
+            [
+                paused,
+                closed,
+                blocked,
+                InvitationTopic(
+                    id=uuid4(),
+                    user_id=owner,
+                    scope="personal",
+                    status="paused",
+                    restricted_at=now - timedelta(days=7),
+                    paused_until=now,
+                ),
+                InvitationTopic(id=uuid4(), user_id=owner, scope="personal", status="open"),
+            ]
+        )
+        await session.flush()
+        session.add(
+            PersonalTopicDescription(topic_id=paused.id, label="Un tema personal", evidence=[])
+        )
+
+    app.dependency_overrides[get_invitations] = lambda: ConfigureInvitations(repo)
+    path = "/exteriorization/topics/restricted"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get(path)).status_code == 401
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=other)
+        empty = await client.get(path, params={"user_id": str(owner)})
+        assert empty.status_code == 200 and empty.json() == []
+
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+        response = await client.get(path)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        items = response.json()
+        assert [item["id"] for item in items] == [str(x.id) for x in (paused, closed, blocked)]
+        assert [item["status"] for item in items] == ["paused", "closed", "do_not_prompt"]
+        assert [item["label"] for item in items] == [
+            "Un tema personal",
+            "¿Cómo estuvo tu día?",
+            "Tema sin nombre",
+        ]
+        assert set(items[0]) == {
+            "id",
+            "label",
+            "status",
+            "restricted_at",
+            "paused_until",
+            "revision",
+        }
+        assert datetime.fromisoformat(items[0]["paused_until"]) == paused.paused_until
+        assert items[1]["paused_until"] is None
+        assert (await client.get(path)).json() == items
+
+        async with repo.sessions.begin() as session:
+            await session.execute(
+                update(InvitationTopic)
+                .where(InvitationTopic.id == paused.id)
+                .values(last_feedback_sequence=1)
+            )
+        assert (await client.get(path)).json()[0]["revision"] != items[0]["revision"]
+
+
 def feedback(question, value="closed"):
     return InvitationFeedbackChoice(invitation_question_id=question.id, value=value)
+
+
+@pytest.mark.parametrize("value", ["not_now", "closed", "do_not_prompt"])
+async def test_topic_restore_is_owner_scoped_and_replays_without_erasing_new_feedback(store, value):
+    repo, owner, service, invitation, _ = await published(store)
+    _, (_, other) = store
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question, value), uuid4())
+    headers = {"Idempotency-Key": str(uuid4())}
+    app.dependency_overrides[get_invitations] = lambda: service
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        listing_path = "/exteriorization/topics/restricted"
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+        listed = await client.get(listing_path)
+        assert listed.status_code == 200
+        (topic,) = listed.json()
+        path = f"/exteriorization/topics/{topic['id']}/restore"
+        payload = {"revision": topic["revision"]}
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=other)
+        assert (await client.get(listing_path)).json() == []
+        foreign = await client.post(path, json=payload, headers=headers)
+        assert foreign.status_code == 404 and foreign.json() == {
+            "detail": "invitation_topic_not_found"
+        }
+
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+        restored = await client.post(path, json=payload, headers=headers)
+        assert restored.status_code == 200, restored.text
+        result = restored.json()
+        assert set(result) == {"id", "status", "revision", "restored_at", "restore_id"}
+        assert result["id"] == topic["id"] and result["status"] == "open"
+        assert result["revision"] != topic["revision"]
+        assert (await client.get(listing_path)).json() == []
+
+        await service.activity.feedback(owner, invitation.id, feedback(question, "closed"), uuid4())
+        replay = await client.post(path, json=payload, headers=headers)
+        assert replay.status_code == 200 and replay.json() == result
+        (current,) = await service.restricted_topics(owner)
+        assert current.status == "closed"
+        stale = await client.post(path, json=payload, headers={"Idempotency-Key": str(uuid4())})
+        assert stale.status_code == 409 and stale.json() == {"detail": "topic_restriction_changed"}
+        conflict = await client.post(path, json={"revision": current.revision}, headers=headers)
+        assert conflict.status_code == 409 and conflict.json() == {"detail": "idempotency_conflict"}
+        assert await service.restricted_topics(owner) == (current,)
+
+    async with repo.sessions() as session:
+        receipts = (
+            await session.scalars(
+                select(InvitationActivityReceipt).where(
+                    InvitationActivityReceipt.user_id == owner,
+                    InvitationActivityReceipt.operation == "restore_topic",
+                )
+            )
+        ).all()
+        assert len(receipts) == 1
+        assert receipts[0].response["previous_status"] == topic["status"]
+
+
+async def test_topic_restore_rolls_back_with_its_receipt_and_can_retry(store, monkeypatch):
+    _, owner, service, invitation, _ = await published(store)
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question), uuid4())
+    (topic,) = await service.restricted_topics(owner)
+    key = uuid4()
+    save_receipt = QuestionTransaction.save_activity_receipt
+
+    async def fail_after_flush(self, *args):
+        await save_receipt(self, *args)
+        raise RuntimeError("synthetic failure before commit")
+
+    with monkeypatch.context() as replacement:
+        replacement.setattr(QuestionTransaction, "save_activity_receipt", fail_after_flush)
+        with pytest.raises(RuntimeError, match="synthetic failure before commit"):
+            await service.activity.restore_topic(owner, topic.id, topic.revision, key)
+
+    assert await service.restricted_topics(owner) == (topic,)
+    restored = await service.activity.restore_topic(owner, topic.id, topic.revision, key)
+    assert restored["status"] == "open"
+    assert await service.restricted_topics(owner) == ()
+
+
+@pytest.mark.parametrize("value", ["not_now", "closed", "do_not_prompt"])
+async def test_undo_restore_preserves_the_previous_restriction_and_replays(store, value):
+    _, owner, service, invitation, _ = await published(store)
+    _, (_, other) = store
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question, value), uuid4())
+    (before,) = await service.restricted_topics(owner)
+    app.dependency_overrides[get_invitations] = lambda: service
+    app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        path = f"/exteriorization/topics/{before.id}/restore"
+        restore = await client.post(
+            path,
+            json={"revision": before.revision},
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        assert restore.status_code == 200, restore.text
+        undo_path = f"{path}/{restore.json()['restore_id']}/undo"
+        undo_key = {"Idempotency-Key": str(uuid4())}
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=other)
+        foreign = await client.post(undo_path, headers=undo_key)
+        assert foreign.status_code == 404
+        assert foreign.json() == {"detail": "topic_restore_not_found"}
+
+        app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+        undo = await client.post(undo_path, headers=undo_key)
+        assert undo.status_code == 200, undo.text
+        (after,) = await service.restricted_topics(owner)
+        assert after.revision != before.revision
+        assert after.model_dump(exclude={"revision"}) == before.model_dump(exclude={"revision"})
+        assert undo.json() == {
+            "id": str(after.id),
+            "status": after.status,
+            "revision": after.revision,
+        }
+
+        await service.activity.feedback(owner, invitation.id, feedback(question), uuid4())
+        (newer,) = await service.restricted_topics(owner)
+        replay = await client.post(undo_path, headers=undo_key)
+        assert replay.json() == undo.json()
+        stale = await client.post(undo_path, headers={"Idempotency-Key": str(uuid4())})
+        assert stale.status_code == 409
+        assert stale.json() == {"detail": "topic_restriction_changed"}
+        assert await service.restricted_topics(owner) == (newer,)
+
+
+async def test_undo_restore_does_not_revive_an_expired_pause(store, monkeypatch):
+    repo, owner, service, invitation, _ = await published(store)
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question, "not_now"), uuid4())
+    (topic,) = await service.restricted_topics(owner)
+    restored = await service.activity.restore_topic(owner, topic.id, topic.revision, uuid4())
+
+    async def expiry_clock(_session):
+        return topic.paused_until
+
+    monkeypatch.setattr(repo, "now", expiry_clock)
+    with pytest.raises(InvitationError, match="topic_restriction_changed"):
+        await service.activity.undo_topic_restore(
+            owner, topic.id, UUID(restored["restore_id"]), uuid4()
+        )
+    assert await service.restricted_topics(owner) == ()
+
+
+async def test_concurrent_restores_only_apply_one_decision(store):
+    _, owner, service, invitation, _ = await published(store)
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question), uuid4())
+    (topic,) = await service.restricted_topics(owner)
+
+    async def restore():
+        try:
+            await service.activity.restore_topic(owner, topic.id, topic.revision, uuid4())
+        except InvitationError as error:
+            return error.code
+        return "open"
+
+    assert sorted(await asyncio.gather(restore(), restore())) == [
+        "open",
+        "topic_restriction_changed",
+    ]
+
+
+async def test_restore_at_exact_pause_expiry_requires_refresh(store, monkeypatch):
+    repo, owner, service, invitation, _ = await published(store)
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question, "not_now"), uuid4())
+    app.dependency_overrides[require_authenticated] = lambda: SimpleNamespace(id=owner)
+    app.dependency_overrides[get_invitations] = lambda: service
+    listing_path = "/exteriorization/topics/restricted"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        (topic,) = (await client.get(listing_path)).json()
+
+        async def expiry_clock(_session):
+            return datetime.fromisoformat(topic["paused_until"])
+
+        monkeypatch.setattr(repo, "now", expiry_clock)
+        result = await client.post(
+            f"/exteriorization/topics/{topic['id']}/restore",
+            json={"revision": topic["revision"]},
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        assert result.status_code == 409
+        assert result.json() == {"detail": "topic_restriction_changed"}
+        assert (await client.get(listing_path)).json() == []
+
+
+async def test_concurrent_close_cannot_be_lost_to_restore(store):
+    _, owner, service, invitation, _ = await published(store)
+    question = invitation.questions.question_groups[0].questions[1]
+    await service.activity.feedback(owner, invitation.id, feedback(question, "not_now"), uuid4())
+    (topic,) = await service.restricted_topics(owner)
+
+    async def restore():
+        try:
+            return await service.activity.restore_topic(owner, topic.id, topic.revision, uuid4())
+        except InvitationError as error:
+            assert error.code == "topic_restriction_changed"
+            return None
+
+    await asyncio.gather(
+        service.activity.feedback(owner, invitation.id, feedback(question, "closed"), uuid4()),
+        restore(),
+    )
+    (current,) = await service.restricted_topics(owner)
+    assert current.id == topic.id and current.status == "closed"
 
 
 def shown(question, *, identifier=None, kind="shown"):
@@ -241,6 +557,45 @@ async def test_all_topics_closed_omits_and_reserves_occurrence_without_relaxing_
     assert await ScheduleInvitations(repo).execute(tomorrow) == 0
     assert len(await rows(repo, Invitation, owner)) == 1
     assert (await rows(repo, Invitation, owner))[0].id == invitation.id
+
+
+async def test_restore_returns_catalog_topic_to_selection_after_its_normal_rest(store):
+    repo, owner, service, invitation, now = await published(store)
+    question_id = invitation.questions.default_question_id
+    question = next(
+        q
+        for group in invitation.questions.question_groups
+        for q in group.questions
+        if q.id == question_id
+    )
+    await service.activity.interactions(owner, invitation.id, shown(question), uuid4())
+    async with repo.transaction() as transaction:
+        topic = await transaction.feedback_topic(owner, invitation.id, question_id)
+    async with repo.sessions.begin() as session:
+        await session.execute(
+            update(InvitationTopic)
+            .where(InvitationTopic.user_id == owner)
+            .values(status="closed", restricted_at=now)
+        )
+
+    restricted = await service.get_invitation(owner, invitation.id)
+    assert question_id not in restricted.available_question_ids
+    current = next(item for item in await service.restricted_topics(owner) if item.id == topic.id)
+    await service.activity.restore_topic(owner, current.id, current.revision, uuid4())
+
+    restored = await service.get_invitation(owner, invitation.id)
+    assert restored.question_set == invitation.question_set
+    assert question_id in restored.available_question_ids
+    scheduler = ScheduleInvitations(repo)
+    during_rest = await due_now(repo, owner, now + timedelta(days=3))
+    assert await scheduler.execute(during_rest) == 0
+    after_rest = await due_now(repo, owner, now + timedelta(days=10))
+    assert await scheduler.execute(after_rest) == 1
+    invitations = await rows(repo, Invitation, owner)
+    assert len(invitations) == 2
+    new_invitation = next(item for item in invitations if item.id != invitation.id)
+    assert new_invitation.candidate_id == invitation.candidate_id
+    assert len(new_invitation.question_set["question_groups"]) == 1
 
 
 async def test_test_invitation_activity_does_not_consume_real_topic_history(store):

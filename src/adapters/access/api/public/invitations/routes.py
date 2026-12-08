@@ -20,6 +20,9 @@ from src.adapters.access.api.public.invitations.schemas import (
     TopicPauseInput,
     TopicPauseRead,
     TopicPauseUndoRead,
+    TopicRestoreInput,
+    TopicRestoreRead,
+    TopicRestoreUndoRead,
 )
 from src.core.auth.identity import AuthenticatedUser
 from src.core.exteriorization.models import (
@@ -32,6 +35,7 @@ from src.core.exteriorization.question_contracts import (
     InvitationFeedbackChoice,
     InvitationInteractions,
 )
+from src.core.exteriorization.question_policy import RestrictedTopic
 from src.use_cases.exteriorization.configure_invitations import ConfigureInvitations
 
 
@@ -69,6 +73,34 @@ def build_router(
     @router.get("/preferences", response_model=PreferenceRead)
     async def preferences(user: User, service: Service) -> InvitationPreference:
         return await service.preferences(user.id)
+
+    @router.get("/topics/restricted", response_model=list[RestrictedTopic])
+    async def restricted_topics(user: User, service: Service, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return await service.restricted_topics(user.id)
+
+    @router.post("/topics/{topic_id}/restore", response_model=TopicRestoreRead)
+    async def restore_topic(
+        topic_id: UUID,
+        payload: TopicRestoreInput,
+        user: User,
+        service: Service,
+        key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    ):
+        return await service.activity.restore_topic(user.id, topic_id, payload.revision, key)
+
+    @router.post(
+        "/topics/{topic_id}/restore/{restore_id}/undo",
+        response_model=TopicRestoreUndoRead,
+    )
+    async def undo_topic_restore(
+        topic_id: UUID,
+        restore_id: UUID,
+        user: User,
+        service: Service,
+        key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    ):
+        return await service.activity.undo_topic_restore(user.id, topic_id, restore_id, key)
 
     @router.put("/preferences", response_model=PreferenceRead)
     async def configure(

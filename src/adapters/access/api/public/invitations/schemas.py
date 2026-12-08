@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.adapters.access.api.public.schemas.journals import InvitationJournalRead
 from src.core.exteriorization.question_contracts import FeedbackValue
+from src.core.exteriorization.question_policy import RestrictedTopicStatus
 from src.core.exteriorization.scheduling import normalize_weekdays
 
 Weekday = Annotated[int, Field(strict=True, ge=1, le=7)]
@@ -146,6 +147,25 @@ class TopicPauseRead(TopicPauseInput):
 class TopicPauseUndoRead(BaseModel):
     pause_id: UUID
     invitation_id: UUID
+
+
+class TopicRestoreInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class TopicRestoreRead(BaseModel):
+    id: UUID
+    restore_id: UUID | None = None
+    status: Literal["open"]
+    revision: str
+    restored_at: datetime
+
+
+class TopicRestoreUndoRead(BaseModel):
+    id: UUID
+    status: RestrictedTopicStatus
+    revision: str
 
 
 class InteractionsRead(BaseModel):

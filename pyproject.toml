@@ -19,6 +19,8 @@ dependencies = [
     "httpx-oauth>=0.16,<1.0",
     "httpx>=0.28,<1.0",
     "openai>=1.0,<3.0",
+    # FastAPI 0.165.1 usa la firma posicional de get_logger anterior a 1.46.
+    "opentelemetry-api==1.45.3",
     "pydantic-settings>=2.6,<3.0",
     "pywebpush>=2.0,<3.0",
     "tzdata>=2025.1",

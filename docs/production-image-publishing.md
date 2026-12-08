@@ -6,8 +6,14 @@ Hub y crea un tag Git apuntando al commit de merge.
 
 Antes de publicar, el build importa los entrypoints de API, administración,
 worker, dispatcher y mantenimiento, comprueba revisiones Alembic y el nombre de
-la tarea `processing.execute`. Si falta un módulo, falla el build y no se publica
-la imagen. El chequeo no se conecta a servicios ni valida el entorno desplegado.
+la tarea `processing.execute`. También ejecuta `GET /health` en la API pública por
+ASGI y exige HTTP 200. Estos chequeos se ejecutan sin servicios externos y deben
+pasar para publicar la imagen.
+
+El backend fija `opentelemetry-api==1.45.3` porque FastAPI 0.165.1 llama a
+`get_logger()` con argumentos posicionales que OpenTelemetry 1.46 ya exige por
+nombre. Al actualizar la restricción, verificar primero el chequeo HTTP con
+las versiones que instalará la imagen.
 
 ## Configuración requerida
 

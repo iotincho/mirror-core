@@ -1,4 +1,4 @@
-"""Record optional opinions and observations without waiting for document ingestion."""
+"""Record invitation activity and explicit topic decisions atomically."""
 
 from uuid import UUID, uuid4
 
@@ -177,6 +177,92 @@ class RecordInvitationActivity:
             body = {"pause_id": str(pause_id), "invitation_id": str(invitation_id)}
             await transaction.save_activity_receipt(
                 owner, "undo_topic_pause", key, request_hash, body, uuid4()
+            )
+            return body
+
+    async def restore_topic(self, owner: UUID, topic_id: UUID, revision: str, key: UUID):
+        request_hash = fingerprint({"topic_id": str(topic_id), "revision": revision})
+        async with self.repository.transaction() as transaction:
+            await transaction.preference(owner)
+            previous = await transaction.activity_receipt(owner, "restore_topic", key, request_hash)
+            if previous is not None:
+                return previous
+            topic = await transaction.topic_for_update(owner, topic_id)
+            if topic is None:
+                raise InvitationError("invitation_topic_not_found")
+            now = await transaction.now()
+            if (
+                topic.restriction_revision() != revision
+                or topic.status == "open"
+                or (topic.paused_until is not None and topic.paused_until <= now)
+            ):
+                raise InvitationError("topic_restriction_changed")
+
+            restored = topic.model_copy(
+                update={
+                    "status": "open",
+                    "restricted_at": None,
+                    "paused_until": None,
+                    "last_feedback_sequence": topic.last_feedback_sequence + 1,
+                }
+            )
+            restore_id = uuid4()
+            body = {
+                "id": str(restored.id),
+                "restore_id": str(restore_id),
+                "status": restored.status,
+                "revision": restored.restriction_revision(),
+                "restored_at": now.isoformat(),
+                "previous_status": topic.status,
+                "previous_restricted_at": topic.restricted_at.isoformat(),
+                "previous_paused_until": topic.paused_until.isoformat()
+                if topic.paused_until
+                else None,
+            }
+            await transaction.save_topic(restored)
+            await transaction.save_activity_receipt(
+                owner, "restore_topic", key, request_hash, body, restore_id
+            )
+            return body
+
+    async def undo_topic_restore(self, owner: UUID, topic_id: UUID, restore_id: UUID, key: UUID):
+        request_hash = fingerprint({"topic_id": str(topic_id), "restore_id": str(restore_id)})
+        async with self.repository.transaction() as transaction:
+            await transaction.preference(owner)
+            previous = await transaction.activity_receipt(
+                owner, "undo_topic_restore", key, request_hash
+            )
+            if previous is not None:
+                return previous
+            restore = await transaction.activity_receipt_by_id(owner, "restore_topic", restore_id)
+            if restore is None or restore["id"] != str(topic_id):
+                raise InvitationError("topic_restore_not_found")
+            topic = await transaction.topic_for_update(owner, topic_id)
+            if topic is None or topic.restriction_revision() != restore["revision"]:
+                raise InvitationError("topic_restriction_changed")
+
+            restricted = TopicState.model_validate(
+                {
+                    **topic.model_dump(),
+                    "status": restore["previous_status"],
+                    "restricted_at": restore["previous_restricted_at"],
+                    "paused_until": restore["previous_paused_until"],
+                    "last_feedback_sequence": topic.last_feedback_sequence + 1,
+                }
+            )
+            if (
+                restricted.paused_until is not None
+                and restricted.paused_until <= await transaction.now()
+            ):
+                raise InvitationError("topic_restriction_changed")
+            body = {
+                "id": str(topic_id),
+                "status": restricted.status,
+                "revision": restricted.restriction_revision(),
+            }
+            await transaction.save_topic(restricted)
+            await transaction.save_activity_receipt(
+                owner, "undo_topic_restore", key, request_hash, body, uuid4()
             )
             return body
 
